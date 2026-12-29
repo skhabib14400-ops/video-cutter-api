@@ -28,7 +28,7 @@ def get_cookies_path():
 def home():
     return jsonify({
         "status": "online",
-        "message": "4K Video Cutter & Downloader API is running smoothly!"
+        "message": "Video Cutter & HD Downloader API is running smoothly!"
     })
 
 @app.route('/api/process', methods=['POST'])
@@ -50,8 +50,6 @@ def process_video():
 
     formats_list = []
     qualities = [
-        {"label": "2160p (4K UHD)", "height": "2160"},
-        {"label": "1440p (2K QHD)", "height": "1440"},
         {"label": "1080p (Full HD)", "height": "1080"},
         {"label": "720p (HD)", "height": "720"},
         {"label": "480p (SD)", "height": "480"},
@@ -111,18 +109,25 @@ def download_video():
     def build_cmd(use_fallback_client=False):
         if fmt == 'mp3':
             out_tpl = os.path.join(temp_dir, 'audio.%(ext)s')
-            c = ['yt-dlp', '--no-cache-dir', '-x', '--audio-format', 'mp3', '--audio-quality', '0', '-o', out_tpl, '--no-playlist']
+            c = [
+                'yt-dlp', '--no-cache-dir', '--concurrent-fragments', '4',
+                '-x', '--audio-format', 'mp3', '--audio-quality', '0',
+                '-o', out_tpl, '--no-playlist'
+            ]
         else:
             out_tpl = os.path.join(temp_dir, 'video.%(ext)s')
             f_sel = f"bestvideo[height<={height}][ext=mp4]+bestaudio[ext=m4a]/best[height<={height}][ext=mp4]/best[height<={height}]/best"
-            c = ['yt-dlp', '--no-cache-dir', '-f', f_sel, '--merge-output-format', 'mp4', '-o', out_tpl, '--no-playlist']
+            c = [
+                'yt-dlp', '--no-cache-dir', '--concurrent-fragments', '4',
+                '-f', f_sel, '--merge-output-format', 'mp4',
+                '-o', out_tpl, '--no-playlist'
+            ]
 
         if cookies_file:
             c.extend(['--cookies', cookies_file])
         elif use_fallback_client:
             c.extend(['--extractor-args', 'youtube:player_client=android,tv_samsung'])
 
-        # Stream Copy মোডে দ্রুত ও কম RAM-এ Trim করা
         if is_trim:
             c.extend(['--download-sections', f'*{start_time}-{end_time}'])
 
