@@ -17,12 +17,25 @@ def is_valid_time(t):
 
 def get_cookies_path():
     cookies_data = os.environ.get('YOUTUBE_COOKIES')
-    if cookies_data:
-        path = '/tmp/yt_cookies.txt'
+    if not cookies_data:
+        return None
+
+    path = '/tmp/yt_cookies.txt'
+    # DeployVera-র এক লাইনের কুকিজকেও আসল Netscape ফরম্যাটে রূপান্তর করা হচ্ছে
+    matches = re.findall(
+        r'(\S+)\s+(TRUE|FALSE)\s+(\S+)\s+(TRUE|FALSE)\s+(\d+)\s+(\S+)\s+(\S+)',
+        cookies_data
+    )
+    if matches:
         with open(path, 'w', encoding='utf-8') as f:
-            f.write(cookies_data)
+            f.write('# Netscape HTTP Cookie File\n')
+            for m in matches:
+                f.write('\t'.join(m) + '\n')
         return path
-    return None
+
+    with open(path, 'w', encoding='utf-8') as f:
+        f.write(cookies_data)
+    return path
 
 @app.route('/', methods=['GET'])
 def home():
