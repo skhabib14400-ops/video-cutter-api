@@ -6,7 +6,6 @@ import tempfile
 import urllib.parse
 from flask import Flask, request, jsonify, send_file, after_this_request
 from flask_cors import CORS
-import yt_dlp
 
 app = Flask(__name__)
 CORS(app)
@@ -112,28 +111,28 @@ def download_video():
     def build_cmd(use_fallback_client=False):
         if fmt == 'mp3':
             out_tpl = os.path.join(temp_dir, 'audio.%(ext)s')
-            c = ['yt-dlp', '-x', '--audio-format', 'mp3', '--audio-quality', '0', '-o', out_tpl, '--no-playlist']
+            c = ['yt-dlp', '--no-cache-dir', '-x', '--audio-format', 'mp3', '--audio-quality', '0', '-o', out_tpl, '--no-playlist']
         else:
             out_tpl = os.path.join(temp_dir, 'video.%(ext)s')
-            f_sel = f"bestvideo[height<={height}]+bestaudio/best[height<={height}]/best"
-            c = ['yt-dlp', '-f', f_sel, '--merge-output-format', 'mp4', '-o', out_tpl, '--no-playlist']
+            f_sel = f"bestvideo[height<={height}][ext=mp4]+bestaudio[ext=m4a]/best[height<={height}][ext=mp4]/best[height<={height}]/best"
+            c = ['yt-dlp', '--no-cache-dir', '-f', f_sel, '--merge-output-format', 'mp4', '-o', out_tpl, '--no-playlist']
 
         if cookies_file:
             c.extend(['--cookies', cookies_file])
         elif use_fallback_client:
             c.extend(['--extractor-args', 'youtube:player_client=android,tv_samsung'])
 
+        # Stream Copy মোডে দ্রুত ও কম RAM-এ Trim করা
         if is_trim:
-            c.extend(['--download-sections', f'*{start_time}-{end_time}', '--force-keyframes-at-cuts'])
+            c.extend(['--download-sections', f'*{start_time}-{end_time}'])
 
         c.append(video_url)
         return c
 
     try:
-        res = subprocess.run(build_cmd(False), capture_output=True, text=True, timeout=300)
+        res = subprocess.run(build_cmd(False), capture_output=True, text=True, timeout=240)
         if res.returncode != 0:
-            # Fallback client চেষ্টা করা হচ্ছে
-            res = subprocess.run(build_cmd(True), capture_output=True, text=True, timeout=300)
+            res = subprocess.run(build_cmd(True), capture_output=True, text=True, timeout=240)
             if res.returncode != 0:
                 shutil.rmtree(temp_dir, ignore_errors=True)
                 return jsonify({"error": "Download failed", "details": res.stderr[-400:]}), 500
