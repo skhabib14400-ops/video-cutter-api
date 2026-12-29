@@ -9,13 +9,21 @@ from flask_cors import CORS
 import yt_dlp
 
 app = Flask(__name__)
-# Blogger থেকে আসা রিকোয়েস্ট এলাউ করার জন্য CORS চালু করা হলো
 CORS(app)
 
 TIME_PATTERN = re.compile(r'^\d{1,2}:\d{2}(:\d{2})?$')
 
 def is_valid_time(t):
     return bool(t and TIME_PATTERN.match(t.strip()))
+
+def get_cookies_path():
+    cookies_data = os.environ.get('YOUTUBE_COOKIES')
+    if cookies_data:
+        path = '/tmp/yt_cookies.txt'
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write(cookies_data)
+        return path
+    return None
 
 @app.route('/', methods=['GET'])
 def home():
@@ -37,19 +45,6 @@ def process_video():
 
     if is_trim and (not is_valid_time(start_time) or not is_valid_time(end_time)):
         return jsonify({"error": "Invalid time format. Use HH:MM:SS"}), 400
-
-    ydl_opts = {
-        'quiet': True,
-        'no_warnings': True,
-        'skip_download': True,
-    }
-
-    try:
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            info = ydl.extract_info(video_url, download=False)
-            title = info.get('title', 'Video Clip')
-    except Exception as e:
-        return jsonify({"error": f"Could not fetch video: {str(e)}"}), 400
 
     base_url = request.host_url.rstrip('/')
     encoded_url = urllib.parse.quote(video_url, safe='')
@@ -78,7 +73,6 @@ def process_video():
             "downloadUrl": dl_url
         })
 
-    # 320kbps MP3 Audio অপশন যুক্ত করা হলো
     if is_trim:
         mp3_url = f"{base_url}/api/download?url={encoded_url}&fmt=mp3&trim=1&start={start_time}&end={end_time}"
         mp3_label = f"MP3 • Clip ({start_time} - {end_time})"
@@ -92,10 +86,7 @@ def process_video():
         "downloadUrl": mp3_url
     })
 
-    return jsonify({
-        "title": title,
-        "formats": formats_list
-    })
+    return jsonify({"title": "Select Quality to Download", "formats": formats_list})
 
 @app.route('/api/download', methods=['GET'])
 def download_video():
@@ -116,47 +107,43 @@ def download_video():
         return jsonify({"error": "Invalid time format"}), 400
 
     temp_dir = tempfile.mkdtemp()
+    cookies_file = get_cookies_path()
 
-    if fmt == 'mp3':
-        output_template = os.path.join(temp_dir, 'audio.%(ext)s')
-        final_file = os.path.join(temp_dir, 'audio.mp3')
-        download_name = 'trimmed_audio.mp3' if is_trim else 'audio_320kbps.mp3'
-        cmd = [
-            'yt-dlp',
-            '-x',
-            '--audio-format', 'mp3',
-            '--audio-quality', '0',
-            '-o', output_template,
-            '--no-playlist'
-        ]
-    else:
-        output_template = os.path.join(temp_dir, 'video.%(ext)s')
-        final_file = os.path.join(temp_dir, 'video.mp4')
-        download_name = 'trimmed_clip.mp4' if is_trim else f'video_{height}p.mp4'
-        format_selector = f"bestvideo[height<={height}][ext=mp4]+bestaudio[ext=m4a]/best[height<={height}][ext=mp4]/best[height<={height}]"
-        cmd = [
-            'yt-dlp',
-            '-f', format_selector,
-            '--merge-output-format', 'mp4',
-            '-o', output_template,
-            '--no-playlist'
-        ]
+    def build_cmd(use_fallback_client=False):
+        if fmt == 'mp3':
+            out_tpl = os.path.join(temp_dir, 'audio.%(ext)s')
+            c = ['yt-dlp', '-x', '--audio-format', 'mp3', '--audio-quality', '0', '-o', out_tpl, '--no-playlist']
+        else:
+            out_tpl = os.path.join(temp_dir, 'video.%(ext)s')
+            f_sel = f"bestvideo[height<={height}]+bestaudio/best[height<={height}]/best"
+            c = ['yt-dlp', '-f', f_sel, '--merge-output-format', 'mp4', '-o', out_tpl, '--no-playlist']
 
-    # শুধুমাত্র নির্দিষ্ট অংশ কেটে ডাউনলোড করার কমান্ড
-    if is_trim:
-        cmd.extend(['--download-sections', f'*{start_time}-{end_time}'])
-        cmd.append('--force-keyframes-at-cuts')
+        if cookies_file:
+            c.extend(['--cookies', cookies_file])
+        elif use_fallback_client:
+            c.extend(['--extractor-args', 'youtube:player_client=android,tv_samsung'])
 
-    cmd.append(video_url)
+        if is_trim:
+            c.extend(['--download-sections', f'*{start_time}-{end_time}', '--force-keyframes-at-cuts'])
+
+        c.append(video_url)
+        return c
 
     try:
-        subprocess.run(cmd, check=True, timeout=300)
+        res = subprocess.run(build_cmd(False), capture_output=True, text=True, timeout=300)
+        if res.returncode != 0:
+            # Fallback client চেষ্টা করা হচ্ছে
+            res = subprocess.run(build_cmd(True), capture_output=True, text=True, timeout=300)
+            if res.returncode != 0:
+                shutil.rmtree(temp_dir, ignore_errors=True)
+                return jsonify({"error": "Download failed", "details": res.stderr[-400:]}), 500
     except subprocess.TimeoutExpired:
         shutil.rmtree(temp_dir, ignore_errors=True)
         return jsonify({"error": "Processing timed out. Try a shorter clip."}), 504
-    except subprocess.CalledProcessError:
-        shutil.rmtree(temp_dir, ignore_errors=True)
-        return jsonify({"error": "Failed to process media. The link may be private or unsupported."}), 500
+
+    target_name = 'audio.mp3' if fmt == 'mp3' else 'video.mp4'
+    final_file = os.path.join(temp_dir, target_name)
+    download_name = ('trimmed_audio.mp3' if fmt == 'mp3' else 'trimmed_clip.mp4') if is_trim else ('audio.mp3' if fmt == 'mp3' else f'video_{height}p.mp4')
 
     if not os.path.exists(final_file):
         files = os.listdir(temp_dir)
@@ -164,7 +151,7 @@ def download_video():
             final_file = os.path.join(temp_dir, files[0])
         else:
             shutil.rmtree(temp_dir, ignore_errors=True)
-            return jsonify({"error": "Processed file not found."}), 500
+            return jsonify({"error": "Output file not found."}), 500
 
     @after_this_request
     def cleanup(response):
