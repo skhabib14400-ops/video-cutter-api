@@ -134,11 +134,19 @@ def download_video():
         return jsonify({"error": "Maximum clip length is 7 minutes (420 seconds)."}), 400
 
     h_int = int(height) if height.isdigit() else 720
-    # 720p বা তার নিচের জন্য সিঙ্গেল স্ট্রিম (খুব দ্রুত ডাউনলোড হয়)
-    if h_int <= 720:
-        f_sel = f"best[height<={height}][ext=mp4]/bestvideo[height<={height}][ext=mp4]+bestaudio[ext=m4a]/best[height<={height}]/best"
+    is_yt = ('youtube.com' in video_url.lower() or 'youtu.be' in video_url.lower())
+
+    # Instagram/Facebook-এর Vertical HD ভিডিও যাতে ঝাপসা না হয় সেজন্য best[ext=mp4]/bestvideo+bestaudio
+    if not is_yt:
+        if h_int >= 720:
+            f_sel = "best[ext=mp4]/bestvideo[ext=mp4]+bestaudio[ext=m4a]/best"
+        else:
+            f_sel = f"best[height<={height}][ext=mp4]/best[ext=mp4]/best"
     else:
-        f_sel = f"bestvideo[height<={height}][ext=mp4]+bestaudio[ext=m4a]/best[height<={height}][ext=mp4]/best[height<={height}]/best"
+        if h_int <= 720:
+            f_sel = f"best[height<={height}][ext=mp4]/bestvideo[height<={height}][ext=mp4]+bestaudio[ext=m4a]/best[height<={height}]/best"
+        else:
+            f_sel = f"bestvideo[height<={height}][ext=mp4]+bestaudio[ext=m4a]/best[height<={height}][ext=mp4]/best[height<={height}]/best"
 
     with process_semaphore:
         temp_dir = tempfile.mkdtemp()
@@ -173,7 +181,7 @@ def download_video():
         if is_trim and fmt == 'mp4':
             try:
                 g_cmd = ['yt-dlp', '--no-cache-dir', '-f', f_sel, '-g', '--no-playlist']
-                if cookies_file and ('youtube.com' in video_url or 'youtu.be' in video_url):
+                if cookies_file and is_yt:
                     g_cmd.extend(['--cookies', cookies_file])
                 g_cmd.append(video_url)
 
@@ -214,7 +222,7 @@ def download_video():
                 out_tpl = os.path.join(temp_dir, 'video.%(ext)s')
                 c = ['yt-dlp', '--no-cache-dir', '--concurrent-fragments', '4', '-f', f_sel, '--merge-output-format', 'mp4', '-o', out_tpl, '--no-playlist']
 
-            if cookies_file and ('youtube.com' in video_url or 'youtu.be' in video_url):
+            if cookies_file and is_yt:
                 c.extend(['--cookies', cookies_file])
             elif use_fallback_client:
                 c.extend(['--extractor-args', 'youtube:player_client=android,tv_samsung'])
