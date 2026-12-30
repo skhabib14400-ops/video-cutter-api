@@ -12,9 +12,9 @@ from flask_cors import CORS
 app = Flask(__name__)
 CORS(app)
 
-# একসাথে বেশি ট্রাফিক এলে 512 MB RAM ক্র্যাশ ঠেকাতে কনকারেন্সি লিমিট
 process_semaphore = threading.Semaphore(2)
 TIME_PATTERN = re.compile(r'^\d{1,2}:\d{2}(:\d{2})?$')
+MAX_CLIP_SECONDS = 420  # সর্বোচ্চ ৭ মিনিট লিমিট
 
 def is_valid_time(t):
     return bool(t and TIME_PATTERN.match(t.strip()))
@@ -61,6 +61,7 @@ def fetch_tiktok_tikwm(video_url):
                 'title': d.get('title', 'TikTok Video'),
                 'duration': d.get('duration', 60),
                 'previewUrl': play_url,
+                'thumbnail': d.get('cover') or d.get('origin_cover'),
                 'audioUrl': d.get('music')
             }
     except Exception:
@@ -80,7 +81,6 @@ def preview_video():
     if not video_url:
         return jsonify({"error": "Missing URL"}), 400
 
-    # TikTok হলে দ্রুত TikWM API দিয়ে প্রিভিউ ও ডিউরেশন আনা
     if 'tiktok.com' in video_url.lower():
         tt = fetch_tiktok_tikwm(video_url)
         if tt and tt.get('previewUrl'):
@@ -89,7 +89,8 @@ def preview_video():
     cookies_file = get_cookies_path()
     cmd = [
         'yt-dlp', '--no-cache-dir', '-f', 'best[ext=mp4]/best',
-        '--get-url', '--get-duration', '--no-playlist',
+        '--print', '%(url)s\n%(thumbnail)s\n%(duration)s',
+        '--no-playlist',
         '--user-agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36'
     ]
     if cookies_file and ('youtube.com' in video_url or 'youtu.be' in video_url):
@@ -99,16 +100,20 @@ def preview_video():
     try:
         res = subprocess.run(cmd, capture_output=True, text=True, timeout=25)
         if res.returncode == 0 and res.stdout.strip():
-            lines = [l.strip() for l in res.stdout.strip().splitlines() if l.strip()]
-            stream_url = next((l for l in lines if l.startswith('http')), None)
-            dur_str = next((l for l in lines if not l.startswith('http')), '60')
-            dur_sec = time_to_seconds(dur_str) if ':' in dur_str else (int(dur_str) if dur_str.isdigit() else 60)
+            lines = [l.strip() for l in res.stdout.strip().splitlines()]
+            stream_url = lines[0] if len(lines) > 0 and lines[0].startswith('http') else None
+            thumb_url = lines[1] if len(lines) > 1 and lines[1].startswith('http') else None
+            dur_raw = lines[2] if len(lines) > 2 else '60'
+            try:
+                dur_sec = int(float(dur_raw))
+            except Exception:
+                dur_sec = 60
             if stream_url:
-                return jsonify({"previewUrl": stream_url, "duration": dur_sec})
+                return jsonify({"previewUrl": stream_url, "thumbnail": thumb_url, "duration": dur_sec})
     except Exception:
         pass
 
-    return jsonify({"previewUrl": None, "duration": 3600})
+    return jsonify({"previewUrl": None, "thumbnail": None, "duration": 3600})
 
 @app.route('/api/download', methods=['GET'])
 def download_video():
@@ -126,6 +131,10 @@ def download_video():
     if is_trim and (not is_valid_time(start_time) or not is_valid_time(end_time)):
         return jsonify({"error": "Invalid time format"}), 400
 
+    dur = max(1, time_to_seconds(end_time) - time_to_seconds(start_time)) if is_trim else 0
+    if is_trim and dur > MAX_CLIP_SECONDS:
+        return jsonify({"error": "Maximum clip length is 7 minutes (420 seconds)."}), 400
+
     with process_semaphore:
         temp_dir = tempfile.mkdtemp()
         cookies_file = get_cookies_path()
@@ -133,14 +142,12 @@ def download_video():
         final_file = os.path.join(temp_dir, target_name)
         download_name = ('trimmed_audio.mp3' if fmt == 'mp3' else 'trimmed_clip.mp4') if is_trim else ('audio.mp3' if fmt == 'mp3' else f'video_{height}p.mp4')
 
-        # TikTok-এর জন্য ফাস্ট ডাউনলোড
         if 'tiktok.com' in video_url.lower():
             tt = fetch_tiktok_tikwm(video_url)
             if tt and tt.get('previewUrl'):
                 try:
                     src = tt['audioUrl'] if (fmt == 'mp3' and tt.get('audioUrl')) else tt['previewUrl']
-                    dur = max(1, time_to_seconds(end_time) - time_to_seconds(start_time))
-                    ff_cmd = ['ffmpeg', '-y']
+                    ff_cmd = ['ffmpeg', '-y', '-analyzeduration', '1000000', '-probesize', '1000000']
                     if is_trim:
                         ff_cmd.extend(['-ss', start_time, '-t', str(dur)])
                     ff_cmd.extend(['-i', src])
@@ -158,7 +165,6 @@ def download_video():
                 except Exception:
                     pass
 
-        # ফাস্ট ডিরেক্ট FFmpeg HTTP Seek (১ ঘণ্টার ভিডিও থেকেও ১৫-২৫ সেকেন্ডে কাটার জন্য)
         if is_trim and fmt == 'mp4':
             try:
                 f_sel = f"bestvideo[height<={height}][ext=mp4]+bestaudio[ext=m4a]/best[height<={height}][ext=mp4]/best[height<={height}]/best"
@@ -170,12 +176,21 @@ def download_video():
                 g_res = subprocess.run(g_cmd, capture_output=True, text=True, timeout=30)
                 if g_res.returncode == 0:
                     urls = [u.strip() for u in g_res.stdout.strip().splitlines() if u.strip().startswith('http')]
-                    dur = max(1, time_to_seconds(end_time) - time_to_seconds(start_time))
                     if len(urls) == 1:
-                        ff_cmd = ['ffmpeg', '-y', '-ss', start_time, '-t', str(dur), '-i', urls[0], '-c', 'copy', '-movflags', '+faststart', final_file]
+                        ff_cmd = [
+                            'ffmpeg', '-y', '-analyzeduration', '1000000', '-probesize', '1000000',
+                            '-ss', start_time, '-t', str(dur), '-i', urls[0],
+                            '-c', 'copy', '-movflags', '+faststart', final_file
+                        ]
                         subprocess.run(ff_cmd, check=True, capture_output=True, timeout=120)
                     elif len(urls) >= 2:
-                        ff_cmd = ['ffmpeg', '-y', '-ss', start_time, '-t', str(dur), '-i', urls[0], '-ss', start_time, '-t', str(dur), '-i', urls[1], '-c', 'copy', '-map', '0:v:0', '-map', '1:a:0', '-movflags', '+faststart', final_file]
+                        ff_cmd = [
+                            'ffmpeg', '-y', '-analyzeduration', '1000000', '-probesize', '1000000',
+                            '-ss', start_time, '-t', str(dur), '-i', urls[0],
+                            '-analyzeduration', '1000000', '-probesize', '1000000',
+                            '-ss', start_time, '-t', str(dur), '-i', urls[1],
+                            '-c', 'copy', '-map', '0:v:0', '-map', '1:a:0', '-movflags', '+faststart', final_file
+                        ]
                         subprocess.run(ff_cmd, check=True, capture_output=True, timeout=120)
 
                     if os.path.exists(final_file) and os.path.getsize(final_file) > 1000:
@@ -187,7 +202,6 @@ def download_video():
             except Exception:
                 pass
 
-        # স্ট্যান্ডার্ড Fallback (যদি ওপরের ডিরেক্ট Seek কাজ না করে)
         def build_cmd(use_fallback_client=False):
             if fmt == 'mp3':
                 out_tpl = os.path.join(temp_dir, 'audio.%(ext)s')
