@@ -4,7 +4,6 @@ import shutil
 import subprocess
 import tempfile
 import threading
-import urllib.parse
 import requests
 from flask import Flask, request, jsonify, send_file, after_this_request
 from flask_cors import CORS
@@ -14,7 +13,7 @@ CORS(app)
 
 process_semaphore = threading.Semaphore(2)
 TIME_PATTERN = re.compile(r'^\d{1,2}:\d{2}(:\d{2})?$')
-MAX_CLIP_SECONDS = 420  # সর্বোচ্চ ৭ মিনিট লিমিট
+MAX_CLIP_SECONDS = 420  # সর্বোচ্চ ৭ মিনিট
 
 def is_valid_time(t):
     return bool(t and TIME_PATTERN.match(t.strip()))
@@ -105,15 +104,14 @@ def preview_video():
             thumb_url = lines[1] if len(lines) > 1 and lines[1].startswith('http') else None
             dur_raw = lines[2] if len(lines) > 2 else '60'
             try:
-                dur_sec = int(float(dur_raw))
+                dur_sec = max(5, int(float(dur_raw)))
             except Exception:
                 dur_sec = 60
-            if stream_url:
-                return jsonify({"previewUrl": stream_url, "thumbnail": thumb_url, "duration": dur_sec})
+            return jsonify({"previewUrl": stream_url, "thumbnail": thumb_url, "duration": dur_sec})
     except Exception:
         pass
 
-    return jsonify({"previewUrl": None, "thumbnail": None, "duration": 3600})
+    return jsonify({"previewUrl": None, "thumbnail": None, "duration": 60})
 
 @app.route('/api/download', methods=['GET'])
 def download_video():
@@ -134,6 +132,13 @@ def download_video():
     dur = max(1, time_to_seconds(end_time) - time_to_seconds(start_time)) if is_trim else 0
     if is_trim and dur > MAX_CLIP_SECONDS:
         return jsonify({"error": "Maximum clip length is 7 minutes (420 seconds)."}), 400
+
+    h_int = int(height) if height.isdigit() else 720
+    # 720p বা তার নিচের জন্য সিঙ্গেল স্ট্রিম (খুব দ্রুত ডাউনলোড হয়)
+    if h_int <= 720:
+        f_sel = f"best[height<={height}][ext=mp4]/bestvideo[height<={height}][ext=mp4]+bestaudio[ext=m4a]/best[height<={height}]/best"
+    else:
+        f_sel = f"bestvideo[height<={height}][ext=mp4]+bestaudio[ext=m4a]/best[height<={height}][ext=mp4]/best[height<={height}]/best"
 
     with process_semaphore:
         temp_dir = tempfile.mkdtemp()
@@ -167,7 +172,6 @@ def download_video():
 
         if is_trim and fmt == 'mp4':
             try:
-                f_sel = f"bestvideo[height<={height}][ext=mp4]+bestaudio[ext=m4a]/best[height<={height}][ext=mp4]/best[height<={height}]/best"
                 g_cmd = ['yt-dlp', '--no-cache-dir', '-f', f_sel, '-g', '--no-playlist']
                 if cookies_file and ('youtube.com' in video_url or 'youtu.be' in video_url):
                     g_cmd.extend(['--cookies', cookies_file])
@@ -208,7 +212,6 @@ def download_video():
                 c = ['yt-dlp', '--no-cache-dir', '--concurrent-fragments', '4', '-x', '--audio-format', 'mp3', '--audio-quality', '0', '-o', out_tpl, '--no-playlist']
             else:
                 out_tpl = os.path.join(temp_dir, 'video.%(ext)s')
-                f_sel = f"bestvideo[height<={height}][ext=mp4]+bestaudio[ext=m4a]/best[height<={height}][ext=mp4]/best[height<={height}]/best"
                 c = ['yt-dlp', '--no-cache-dir', '--concurrent-fragments', '4', '-f', f_sel, '--merge-output-format', 'mp4', '-o', out_tpl, '--no-playlist']
 
             if cookies_file and ('youtube.com' in video_url or 'youtu.be' in video_url):
