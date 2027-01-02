@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 import threading
 import requests
-from flask import Flask, request, jsonify, send_file, after_this_request
+from flask import Flask, request, jsonify, send_file, after_this_request, Response
 from flask_cors import CORS
 
 app = Flask(__name__)
@@ -13,7 +13,7 @@ CORS(app)
 
 process_semaphore = threading.Semaphore(2)
 TIME_PATTERN = re.compile(r'^\d{1,2}:\d{2}(:\d{2})?$')
-MAX_CLIP_SECONDS = 420  # সর্বোচ্চ ৭ মিনিট
+MAX_CLIP_SECONDS = 420
 
 def is_valid_time(t):
     return bool(t and TIME_PATTERN.match(t.strip()))
@@ -113,6 +113,30 @@ def preview_video():
 
     return jsonify({"previewUrl": None, "thumbnail": None, "duration": 60})
 
+@app.route('/api/stream', methods=['GET'])
+def proxy_stream():
+    target_url = request.args.get('u', '').strip()
+    if not target_url or not target_url.startswith('http'):
+        return jsonify({"error": "Invalid stream URL"}), 400
+    headers = {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36'
+    }
+    if 'Range' in request.headers:
+        headers['Range'] = request.headers['Range']
+    try:
+        r = requests.get(target_url, headers=headers, stream=True, timeout=20)
+        resp_headers = {}
+        for h in ['Content-Type', 'Content-Length', 'Content-Range', 'Accept-Ranges']:
+            if h in r.headers:
+                resp_headers[h] = r.headers[h]
+        return Response(
+            r.iter_content(chunk_size=65536),
+            status=r.status_code,
+            headers=resp_headers
+        )
+    except Exception:
+        return jsonify({"error": "Stream failed"}), 502
+
 @app.route('/api/download', methods=['GET'])
 def download_video():
     video_url = request.args.get('url')
@@ -136,7 +160,6 @@ def download_video():
     h_int = int(height) if height.isdigit() else 720
     is_yt = ('youtube.com' in video_url.lower() or 'youtu.be' in video_url.lower())
 
-    # Instagram/Facebook-এর Vertical HD ভিডিও যাতে ঝাপসা না হয় সেজন্য best[ext=mp4]/bestvideo+bestaudio
     if not is_yt:
         if h_int >= 720:
             f_sel = "best[ext=mp4]/bestvideo[ext=mp4]+bestaudio[ext=m4a]/best"
